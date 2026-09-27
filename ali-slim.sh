@@ -2,9 +2,9 @@
 
 # ===================================================
 # 极速瘦身与系统优化脚本 (ali-slim.sh)
-# 版本：4.6 智能交互版 (Swap与定时自选)
+# 版本：4.7 极限转发/探针定制版
 # ===================================================
-SCRIPT_VERSION="v4.6 智能交互版"
+SCRIPT_VERSION="v4.7 极限转发/探针版"
 
 # 全局颜色变量提取，供所有交互菜单使用
 RED='\033[0;31m'
@@ -98,14 +98,23 @@ case "$swap_choice" in
 esac
 
 # ===================================================
-# 5. 跨版本极致瘦身 (强力压制反弹的编译链)
+# 5. 跨版本极致瘦身 (强力压制反弹的编译链及无用组件)
 # ===================================================
 echo -e "\n---> 正在执行极致空间瘦身 (剥皮抽筋式清理)..."
 
+# 清理编译链与系统冗余包
 apt-get purge -y gcc-12 g++-12 cpp-12 llvm-16* libllvm16 libclang-cpp16 libclang-rt-16-dev libclang1-16 libicu-dev libstdc++-12-dev mdadm lvm2 multipath-tools firmware-linux-free intel-microcode iucode-tool libx265-* libz3-4 util-linux-locales git git-man libc6-dev linux-libc-dev dpkg-dev make build-essential linux-headers-* >/dev/null 2>&1
-apt-get purge -y binutils binutils-common binutils-x86-64-linux-gnu xkb-data >/dev/null 2>&1
-apt-get purge -y python3* libpython3* snapd >/dev/null 2>&1
+apt-get purge -y binutils binutils-common binutils-x86-64-linux-gnu xkb-data snapd >/dev/null 2>&1
+
+# 清理 Python 环境及多余的国际化/Perl 组件 (释放高额空间)
+apt-get purge -y python3* libpython3* libicu72 perl-modules-5.36 >/dev/null 2>&1
+rm -rf /usr/share/perl5/* /usr/lib/x86_64-linux-gnu/perl5/* >/dev/null 2>&1
 apt-get autoremove -y --purge >/dev/null 2>&1
+
+# 剥离云 VPS 不需要的外设驱动 (声音/蓝牙/无线/USB/显卡)
+echo -e "---> 正在剥离当前 VPS 无需的底层硬件驱动模块..."
+find /lib/modules/$(uname -r)/kernel/drivers -type d \( -name sound -o -name bluetooth -o -name wireless -o -name usb -o -name media -o -name gpu \) -exec rm -rf {} + >/dev/null 2>&1
+depmod -a >/dev/null 2>&1
 
 # ===================================================
 # 6. 部署自动化防御系统 (智能定时任务管理)
@@ -123,7 +132,7 @@ cat > /usr/local/bin/system-reaper.sh << 'EOF'
 apt-get autoremove -y --purge >/dev/null 2>&1
 apt-get clean >/dev/null 2>&1
 rm -f /var/cache/apt/*.bin /var/lib/apt/lists/* >/dev/null 2>&1
-journalctl --vacuum-size=5M >/dev/null 2>&1
+journalctl --vacuum-size=1M >/dev/null 2>&1
 find /tmp -type f -atime +2 -delete >/dev/null 2>&1
 find /var/tmp -type f -atime +2 -delete >/dev/null 2>&1
 EOF
@@ -173,9 +182,9 @@ EOF
 esac
 
 # ===================================================
-# 7. 终极无痕垃圾清理与启动引导纠偏 (置底保障)
+# 7. 终极无痕垃圾清理与日志强行压制
 # ===================================================
-echo -e "\n---> 正在执行深层垃圾文件销毁与内核优先级纠偏..."
+echo -e "\n---> 正在执行深层垃圾文件销毁与日志限制设置..."
 
 systemctl disable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1
 
@@ -187,8 +196,13 @@ fi
 rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/* /usr/share/locale/* >/dev/null 2>&1
 rm -f /var/log/*.gz /var/log/*.[0-9] /var/log/*-???????? >/dev/null 2>&1
 rm -rf /root/.cache/* /tmp/* /var/tmp/* >/dev/null 2>&1
-journalctl --vacuum-size=5M >/dev/null 2>&1
-journalctl --vacuum-time=1d >/dev/null 2>&1
+
+# 彻底根治系统日志膨胀
+sed -i 's/^#*SystemMaxUse=.*/SystemMaxUse=5M/g' /etc/systemd/journald.conf 2>/dev/null || echo "SystemMaxUse=5M" >> /etc/systemd/journald.conf
+systemctl restart systemd-journald >/dev/null 2>&1
+journalctl --rotate >/dev/null 2>&1
+journalctl --vacuum-time=1s >/dev/null 2>&1
+journalctl --vacuum-size=1M >/dev/null 2>&1
 
 apt-get clean >/dev/null 2>&1
 apt-get autoclean >/dev/null 2>&1
@@ -224,7 +238,7 @@ sysctl --system >/dev/null 2>&1
 # ===================================================
 # 10. 生成系统与网络信息面板
 # ===================================================
-echo -e "\n---> 系统基础环境初始化与瘦身闭环完成！"
+echo -e "\n---> 节点基础环境初始化与极限瘦身闭环完成！"
 echo -e "正在收集系统信息生成最终面板，请稍候...\n"
 
 os_name=$(grep PRETTY_NAME /etc/os-release | cut -d '"' -f 2)

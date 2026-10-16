@@ -2,9 +2,9 @@
 
 # ===================================================
 # 极速瘦身与系统优化脚本 (ali-slim.sh)
-# 版本：4.8 极限转发/探针安全加固版
+# 版本：4.9 极限转发/探针安全自愈版
 # ===================================================
-SCRIPT_VERSION="v4.8 极限转发/探针安全版"
+SCRIPT_VERSION="v4.9 极限转发/探针安全自愈版"
 
 # 全局颜色变量提取，供所有交互菜单使用
 RED='\033[0;31m'
@@ -16,10 +16,27 @@ NC='\033[0m'
 SEP="${PINK}-------------------------------------------------------------------${NC}"
 
 # ===================================================
-# 0. 修复底层状态与 apt 结构性报错
+# 0. 修复底层状态与 apt 结构性报错 (含 Perl/Debconf 损坏自动自愈)
 # ===================================================
-echo -e "\n---> 正在检查并修复包管理器状态..."
+echo -e "\n---> 正在检查并修复包管理器与 Perl 核心状态..."
 mkdir -p /var/lib/apt/lists/partial /var/lib/apt/lists/auxfiles
+rm -f /etc/apt/apt.conf.d/99-auto-clean-cache
+
+# 自动检测是否被旧版脚本误删了 Debconf 或 DebianLinux 模块，若缺失则执行底层物理直解恢复
+if [ ! -f /usr/share/perl5/Debconf/Db.pm ] || [ ! -f /usr/share/perl5/DebianLinux.pm ]; then
+    echo -e "---> 检测到 Perl/Debconf 核心模块缺失，正在执行底层静默恢复..."
+    apt-get update -y >/dev/null 2>&1
+    cd /tmp || exit 1
+    rm -f debconf*.deb linux-base*.deb perl*.deb
+    PERL_MOD_PKG=$(apt-cache search --names-only '^perl-modules-5\.' | awk '{print $1}' | sort -V | tail -n 1)
+    apt-get download debconf linux-base perl-base $PERL_MOD_PKG >/dev/null 2>&1
+    for deb in debconf*.deb linux-base*.deb perl*.deb; do
+        [ -f "$deb" ] && dpkg-deb -x "$deb" /
+    done
+    rm -f debconf*.deb linux-base*.deb perl*.deb
+    cd ~ || true
+fi
+
 DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1
 DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y >/dev/null 2>&1
 apt-get clean >/dev/null 2>&1
@@ -35,7 +52,7 @@ Pin: release *
 Pin-Priority: -1
 EOF
 
-# 从 dpkg 底层永久禁止安装文档、手册及多余语言包（安全省空间）
+# 从 dpkg 底层永久禁止解压文档、手册及非中英语言包（安全省空间且不破坏包结构）
 mkdir -p /etc/dpkg/dpkg.cfg.d/
 cat > /etc/dpkg/dpkg.cfg.d/01_nodoc << 'EOF'
 path-exclude /usr/share/doc/*
@@ -54,10 +71,11 @@ EOF
 # ===================================================
 # 2. 更新系统与核心依赖
 # ===================================================
-echo -e "\n---> 正在同步软件源并更新系统..."
+echo -e "\n---> 正在同步软件源并加固系统核心依赖..."
 apt-get update -y >/dev/null 2>&1
+DEBIAN_FRONTEND=noninteractive apt-get install --reinstall -y debconf perl-base linux-base >/dev/null 2>&1
 DEBIAN_FRONTEND=noninteractive apt-get upgrade -y >/dev/null 2>&1
-DEBIAN_FRONTEND=noninteractive apt-get install -y curl iproute2 dnsutils cron debconf perl-base linux-base >/dev/null 2>&1
+DEBIAN_FRONTEND=noninteractive apt-get install -y curl iproute2 dnsutils cron >/dev/null 2>&1
 
 # ===================================================
 # 3. 专项拦截与剿灭：面板流氓组件 (Mimic) 清理
@@ -114,11 +132,11 @@ case "$swap_choice" in
 esac
 
 # ===================================================
-# 5. 跨版本安全瘦身 (仅清理编译链与冗余开发包，保护 Perl/Python 核心)
+# 5. 跨版本安全瘦身 (清理编译链与冗余开发包，保护 Perl/Python 核心)
 # ===================================================
 echo -e "\n---> 正在执行安全空间瘦身 (清理编译链、头文件及冗余组件)..."
 
-# 清理编译链、开发头文件与大型无用组件（保留 perl/debconf/python3 核心环境与 binutils，防止破坏内核引导与云网络）
+# 仅卸载编译工具链、头文件及文档包（保留 perl/debconf/python3-minimal/binutils，严防破坏内核引导与云网络组件）
 DEBIAN_FRONTEND=noninteractive apt-get purge -y \
     gcc-11* gcc-12* gcc-13* gcc-14* g++* cpp-11* cpp-12* cpp-13* cpp-14* \
     llvm-* libllvm* libclang* clang* \
@@ -136,7 +154,7 @@ depmod -a >/dev/null 2>&1
 # ===================================================
 # 6. 部署自动化防御系统 (智能定时任务管理)
 # ===================================================
-echo -e "\n---> 正在配置 APT 缓存拦截器..."
+echo -e "\n---> 正在配置 APT 缓存安全拦截器..."
 cat > /etc/apt/apt.conf.d/99-auto-clean-cache << 'EOF'
 APT::Keep-Downloaded-Packages "false";
 Dpkg::Post-Invoke { 
@@ -201,23 +219,27 @@ EOF
 esac
 
 # ===================================================
-# 7. 终极无痕垃圾清理、日志压制与引导自检
+# 7. 终极无痕垃圾清理、日志压制与引导安全自检
 # ===================================================
-echo -e "\n---> 正在执行深层垃圾文件销毁与引导安全校验..."
+echo -e "\n---> 正在执行深层垃圾销毁与内核引导安全校验..."
 
 systemctl disable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1
 
 rm -f /boot/*.bak /boot/*.old /boot/initrd.img-*.bak >/dev/null 2>&1
 
-# 安全自检：确保当前运行内核存在 initrd.img，缺失则自动补齐，防止重启失联
-if [ ! -f "/boot/initrd.img-$(uname -r)" ]; then
-    update-initramfs -c -k "$(uname -r)" >/dev/null 2>&1
-fi
+# 安全自检：为所有已安装的内核检查 initrd.img，缺失则自动生成，杜绝重启 Kernel Panic
+for kver in $(ls /lib/modules/ 2>/dev/null); do
+    if [ -f "/boot/vmlinuz-${kver}" ] && [ ! -f "/boot/initrd.img-${kver}" ]; then
+        echo -e "---> 正在为内核 ${kver} 补齐缺失的 initrd.img 引导镜像..."
+        update-initramfs -c -k "${kver}" >/dev/null 2>&1 || update-initramfs -u -k "${kver}" >/dev/null 2>&1
+    fi
+done
+
 if command -v update-grub &> /dev/null; then
     update-grub >/dev/null 2>&1
 fi
 
-# 清理文档与日志，保留 copyright 与基础目录结构
+# 清理文档与多余语言包，保留 copyright 与目录骨架
 find /usr/share/doc -depth -type f ! -name copyright -delete >/dev/null 2>&1
 find /usr/share/doc -empty -delete >/dev/null 2>&1
 rm -rf /usr/share/man/* /usr/share/info/* /usr/share/groff/* /usr/share/lintian/* >/dev/null 2>&1

@@ -2,9 +2,9 @@
 
 # ===================================================
 # 极速瘦身与系统优化脚本 (ali-slim.sh)
-# 版本：4.7 极限转发/探针定制版
+# 版本：4.8 极限转发/探针安全加固版
 # ===================================================
-SCRIPT_VERSION="v4.7 极限转发/探针版"
+SCRIPT_VERSION="v4.8 极限转发/探针安全版"
 
 # 全局颜色变量提取，供所有交互菜单使用
 RED='\033[0;31m'
@@ -18,21 +18,37 @@ SEP="${PINK}-------------------------------------------------------------------$
 # ===================================================
 # 0. 修复底层状态与 apt 结构性报错
 # ===================================================
-echo -e "\n---> 正在修复可能受损的包管理器状态..."
-mkdir -p /var/lib/apt/lists/partial
-dpkg --configure -a >/dev/null 2>&1
-apt-get --fix-broken install -y >/dev/null 2>&1
+echo -e "\n---> 正在检查并修复包管理器状态..."
+mkdir -p /var/lib/apt/lists/partial /var/lib/apt/lists/auxfiles
+DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1
+DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y >/dev/null 2>&1
 apt-get clean >/dev/null 2>&1
 
 # ===================================================
-# 1. 部署系统级 APT 黑名单 (防面板幽灵复活)
+# 1. 部署系统级 APT 黑名单与 DPKG 持久化文档拦截
 # ===================================================
-echo -e "\n---> 正在写入 APT 底层黑名单，永久封印流氓依赖..."
+echo -e "\n---> 正在写入 APT 底层黑名单与持久化瘦身规则..."
 mkdir -p /etc/apt/preferences.d/
 cat > /etc/apt/preferences.d/99-block-ghosts << 'EOF'
-Package: gcc* g++* cpp* llvm* libllvm* clang* mimic* mycroft*
+Package: gcc-[0-9]* g++* cpp-[0-9]* llvm* libllvm* clang* libclang* mimic* mycroft*
 Pin: release *
 Pin-Priority: -1
+EOF
+
+# 从 dpkg 底层永久禁止安装文档、手册及多余语言包（安全省空间）
+mkdir -p /etc/dpkg/dpkg.cfg.d/
+cat > /etc/dpkg/dpkg.cfg.d/01_nodoc << 'EOF'
+path-exclude /usr/share/doc/*
+path-include /usr/share/doc/*/copyright
+path-exclude /usr/share/man/*
+path-exclude /usr/share/groff/*
+path-exclude /usr/share/info/*
+path-exclude /usr/share/lintian/*
+path-exclude /usr/share/linda/*
+path-exclude /usr/share/locale/*
+path-include /usr/share/locale/en*
+path-include /usr/share/locale/zh*
+path-include /usr/share/locale/locale.alias
 EOF
 
 # ===================================================
@@ -41,7 +57,7 @@ EOF
 echo -e "\n---> 正在同步软件源并更新系统..."
 apt-get update -y >/dev/null 2>&1
 DEBIAN_FRONTEND=noninteractive apt-get upgrade -y >/dev/null 2>&1
-DEBIAN_FRONTEND=noninteractive apt-get install -y curl iproute2 dnsutils cron >/dev/null 2>&1
+DEBIAN_FRONTEND=noninteractive apt-get install -y curl iproute2 dnsutils cron debconf perl-base linux-base >/dev/null 2>&1
 
 # ===================================================
 # 3. 专项拦截与剿灭：面板流氓组件 (Mimic) 清理
@@ -59,7 +75,7 @@ elif command -v pip3 &> /dev/null; then
     pip3 uninstall -y mimic mycroft-mimic3-tts >/dev/null 2>&1
 fi
 
-apt-get purge -y mimic mimic3 >/dev/null 2>&1
+DEBIAN_FRONTEND=noninteractive apt-get purge -y mimic mimic3 >/dev/null 2>&1
 
 if id -u mimic &>/dev/null; then
     userdel -r mimic >/dev/null 2>&1
@@ -98,22 +114,23 @@ case "$swap_choice" in
 esac
 
 # ===================================================
-# 5. 跨版本极致瘦身 (强力压制反弹的编译链及无用组件)
+# 5. 跨版本安全瘦身 (仅清理编译链与冗余开发包，保护 Perl/Python 核心)
 # ===================================================
-echo -e "\n---> 正在执行极致空间瘦身 (剥皮抽筋式清理)..."
+echo -e "\n---> 正在执行安全空间瘦身 (清理编译链、头文件及冗余组件)..."
 
-# 清理编译链与系统冗余包
-apt-get purge -y gcc-12 g++-12 cpp-12 llvm-16* libllvm16 libclang-cpp16 libclang-rt-16-dev libclang1-16 libicu-dev libstdc++-12-dev mdadm lvm2 multipath-tools firmware-linux-free intel-microcode iucode-tool libx265-* libz3-4 util-linux-locales git git-man libc6-dev linux-libc-dev dpkg-dev make build-essential linux-headers-* >/dev/null 2>&1
-apt-get purge -y binutils binutils-common binutils-x86-64-linux-gnu xkb-data snapd >/dev/null 2>&1
+# 清理编译链、开发头文件与大型无用组件（保留 perl/debconf/python3 核心环境与 binutils，防止破坏内核引导与云网络）
+DEBIAN_FRONTEND=noninteractive apt-get purge -y \
+    gcc-11* gcc-12* gcc-13* gcc-14* g++* cpp-11* cpp-12* cpp-13* cpp-14* \
+    llvm-* libllvm* libclang* clang* \
+    libicu-dev libstdc++*-dev libc6-dev linux-libc-dev dpkg-dev make build-essential \
+    linux-headers-* git git-man xkb-data snapd \
+    python3-dev python3-pip python3-venv *-doc manpages* >/dev/null 2>&1
 
-# 清理 Python 环境及多余的国际化/Perl 组件 (释放高额空间)
-apt-get purge -y python3* libpython3* libicu72 perl-modules-5.36 >/dev/null 2>&1
-rm -rf /usr/share/perl5/* /usr/lib/x86_64-linux-gnu/perl5/* >/dev/null 2>&1
-apt-get autoremove -y --purge >/dev/null 2>&1
+DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge >/dev/null 2>&1
 
-# 剥离云 VPS 不需要的外设驱动 (声音/蓝牙/无线/USB/显卡)
-echo -e "---> 正在剥离当前 VPS 无需的底层硬件驱动模块..."
-find /lib/modules/$(uname -r)/kernel/drivers -type d \( -name sound -o -name bluetooth -o -name wireless -o -name usb -o -name media -o -name gpu \) -exec rm -rf {} + >/dev/null 2>&1
+# 仅剥离云 VPS 绝对无需的外设驱动 (声音/蓝牙/无线/多媒体)，保留 usb/gpu 以免影响 VNC 控制台
+echo -e "---> 正在剥离当前 VPS 无需的声卡/蓝牙/无线驱动模块..."
+find /lib/modules/$(uname -r)/kernel/drivers -type d \( -name sound -o -name bluetooth -o -name wireless -o -name media \) -exec rm -rf {} + >/dev/null 2>&1
 depmod -a >/dev/null 2>&1
 
 # ===================================================
@@ -123,15 +140,17 @@ echo -e "\n---> 正在配置 APT 缓存拦截器..."
 cat > /etc/apt/apt.conf.d/99-auto-clean-cache << 'EOF'
 APT::Keep-Downloaded-Packages "false";
 Dpkg::Post-Invoke { 
-    "rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin /var/lib/apt/lists/* || true"; 
+    "rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin || true"; 
+    "find /var/lib/apt/lists -maxdepth 1 -type f -delete || true";
 };
 EOF
 
 cat > /usr/local/bin/system-reaper.sh << 'EOF'
 #!/bin/bash
-apt-get autoremove -y --purge >/dev/null 2>&1
+DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge >/dev/null 2>&1
 apt-get clean >/dev/null 2>&1
-rm -f /var/cache/apt/*.bin /var/lib/apt/lists/* >/dev/null 2>&1
+rm -f /var/cache/apt/*.bin >/dev/null 2>&1
+find /var/lib/apt/lists -maxdepth 1 -type f -delete >/dev/null 2>&1
 journalctl --vacuum-size=1M >/dev/null 2>&1
 find /tmp -type f -atime +2 -delete >/dev/null 2>&1
 find /var/tmp -type f -atime +2 -delete >/dev/null 2>&1
@@ -182,18 +201,28 @@ EOF
 esac
 
 # ===================================================
-# 7. 终极无痕垃圾清理与日志强行压制
+# 7. 终极无痕垃圾清理、日志压制与引导自检
 # ===================================================
-echo -e "\n---> 正在执行深层垃圾文件销毁与日志限制设置..."
+echo -e "\n---> 正在执行深层垃圾文件销毁与引导安全校验..."
 
 systemctl disable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1
 
 rm -f /boot/*.bak /boot/*.old /boot/initrd.img-*.bak >/dev/null 2>&1
+
+# 安全自检：确保当前运行内核存在 initrd.img，缺失则自动补齐，防止重启失联
+if [ ! -f "/boot/initrd.img-$(uname -r)" ]; then
+    update-initramfs -c -k "$(uname -r)" >/dev/null 2>&1
+fi
 if command -v update-grub &> /dev/null; then
     update-grub >/dev/null 2>&1
 fi
 
-rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/* /usr/share/locale/* >/dev/null 2>&1
+# 清理文档与日志，保留 copyright 与基础目录结构
+find /usr/share/doc -depth -type f ! -name copyright -delete >/dev/null 2>&1
+find /usr/share/doc -empty -delete >/dev/null 2>&1
+rm -rf /usr/share/man/* /usr/share/info/* /usr/share/groff/* /usr/share/lintian/* >/dev/null 2>&1
+find /usr/share/locale -mindepth 1 -maxdepth 1 -type d ! -name 'en*' ! -name 'zh*' -exec rm -rf {} + >/dev/null 2>&1
+
 rm -f /var/log/*.gz /var/log/*.[0-9] /var/log/*-???????? >/dev/null 2>&1
 rm -rf /root/.cache/* /tmp/* /var/tmp/* >/dev/null 2>&1
 
@@ -206,7 +235,8 @@ journalctl --vacuum-size=1M >/dev/null 2>&1
 
 apt-get clean >/dev/null 2>&1
 apt-get autoclean >/dev/null 2>&1
-rm -rf /var/cache/apt/archives/* /var/lib/apt/lists/* /var/cache/apt/*.bin >/dev/null 2>&1
+rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin >/dev/null 2>&1
+find /var/lib/apt/lists -maxdepth 1 -type f -delete >/dev/null 2>&1
 
 # ===================================================
 # 8. 网络状态嗅探 (纯净检查模式，零侵入)

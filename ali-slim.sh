@@ -2,12 +2,12 @@
 
 # ===================================================
 # 极速瘦身与系统优化脚本 (ali-slim.sh)
-# 版本：v5.3 极限瘦身 / 双内核容灾 / 深度自愈 / Shoes & DDNS 友好版
+# 版本：v5.4 极限瘦身 / 双内核容灾 / 深度自愈 / Shoes & DDNS 友好版
 # 用法：
 #   bash ali-slim.sh        # 交互模式
 #   bash ali-slim.sh -y     # 全自动无人值守模式 (保留Swap + 双内核容灾 + 定时双清)
 # ===================================================
-SCRIPT_VERSION="v5.3 极限瘦身/双内核容灾/深度自愈版"
+SCRIPT_VERSION="v5.4 极限瘦身/双内核容灾/深度自愈版"
 
 # 全局颜色变量
 RED='\033[0;31m'
@@ -170,6 +170,7 @@ if [[ ! -f /usr/share/perl5/Debconf/Db.pm ]] || [[ ! -f /usr/share/perl5/DebianL
 
     HEAL_DIR="$TEMP_DIR/perl-heal"
     mkdir -p "$HEAL_DIR"
+    chmod 755 "$TEMP_DIR" "$HEAL_DIR"
     (
         cd "$HEAL_DIR" || exit 1
         apt-get download debconf linux-base perl-base ${PERL_MOD_PKG:+"$PERL_MOD_PKG"} >>"$LOG_FILE" 2>&1 || true
@@ -179,22 +180,32 @@ if [[ ! -f /usr/share/perl5/Debconf/Db.pm ]] || [[ ! -f /usr/share/perl5/DebianL
     )
 fi
 
-# 自愈 2：Debian::DictionariesCommon 缺失恢复 (疏通 ibritish/iamerican/ispell 卸载卡死 dpkg 的经典故障)
-if { [[ -f /usr/sbin/remove-default-ispell ]] || [[ -f /usr/sbin/update-default-ispell ]]; } \
-   && [[ ! -f /usr/share/perl5/Debian/DictionariesCommon.pm ]]; then
-    echo -e "${YELLOW}    -> 检测到 Debian::DictionariesCommon 缺失 (会卡死 dpkg 队列)，正在静默自愈...${NC}"
+# 自愈 2：Debian::DictionariesCommon & Text::Iconv 缺失恢复 (疏通 ibritish/iamerican/ispell 卡死 dpkg 队列)
+TEMP_ICONV_FILES=()
+if { [[ -f /usr/sbin/remove-default-ispell ]] || [[ -f /usr/sbin/update-default-ispell ]] || dpkg-query -W -f='${Status}\n' ibritish iamerican ispell dictionaries-common 2>/dev/null | grep -qE 'half-installed|half-configured|unpacked|triggers-'; } \
+   && { [[ ! -f /usr/share/perl5/Debian/DictionariesCommon.pm ]] || ! perl -MText::Iconv -e 1 >/dev/null 2>&1; }; then
+    echo -e "${YELLOW}    -> 检测到词典 Perl 依赖缺失 (DictionariesCommon / Text::Iconv)，正在静默自愈...${NC}"
     DICT_HEAL_DIR="$TEMP_DIR/dict-heal"
     mkdir -p "$DICT_HEAL_DIR"
+    chmod 755 "$TEMP_DIR" "$DICT_HEAL_DIR"
     (
         cd "$DICT_HEAL_DIR" || exit 1
-        apt-get download dictionaries-common >>"$LOG_FILE" 2>&1 || true
-        for deb in ./*.deb; do
-            [[ -f "$deb" ]] && dpkg-deb -x "$deb" /
-        done
+        apt-get download dictionaries-common libtext-iconv-perl >>"$LOG_FILE" 2>&1 || true
     )
+    for deb in "$DICT_HEAL_DIR"/dictionaries-common*.deb; do
+        [[ -f "$deb" ]] && dpkg-deb -x "$deb" /
+    done
+    for deb in "$DICT_HEAL_DIR"/libtext-iconv-perl*.deb; do
+        if [[ -f "$deb" ]]; then
+            if ! dpkg-query -W -f='${Status}' libtext-iconv-perl 2>/dev/null | grep -q "install ok installed"; then
+                mapfile -t TEMP_ICONV_FILES < <(dpkg-deb --contents "$deb" | awk '$1 ~ /^-/ {sub(/^\.\//, "/", $NF); print $NF}')
+            fi
+            dpkg-deb -x "$deb" /
+        fi
+    done
 fi
 
-# 修复 dpkg 状态 (注意：dpkg 使用 --force-* 而非 apt 的 -o 参数)
+# 修复 dpkg 状态 (dpkg 使用 --force-* 而非 apt 的 -o 参数)
 DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold >>"$LOG_FILE" 2>&1 || true
 DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y "${APT_OPTS[@]}" >>"$LOG_FILE" 2>&1 || true
 
@@ -351,6 +362,13 @@ if [[ "$IS_CONTAINER" -eq 0 ]]; then
 fi
 
 DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge "${APT_OPTS[@]}" >>"$LOG_FILE" 2>&1 || true
+
+# 词典组件全部清理完毕后，无痕移除刚才仅用于自愈的临时 Text::Iconv 文件
+if [[ "${#TEMP_ICONV_FILES[@]}" -gt 0 ]]; then
+    for f in "${TEMP_ICONV_FILES[@]}"; do
+        [[ -f "$f" ]] && rm -f "$f" 2>/dev/null || true
+    done
+fi
 
 # 剥离当前运行内核无需的声卡/蓝牙/无线/多媒体驱动 (严格保留 gpu/drm/usb/hid/virtio/存储驱动，保障 VNC 正常)
 if [[ "$IS_CONTAINER" -eq 0 ]] && [[ -d "/lib/modules/$(uname -r)/kernel/drivers" ]]; then

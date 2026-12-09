@@ -2,12 +2,12 @@
 
 # ===================================================
 # 极速瘦身与系统优化脚本 (ali-slim.sh)
-# 版本：v5.2 极限瘦身 / 双内核容灾 / Shoes & DDNS 友好版
+# 版本：v5.3 极限瘦身 / 双内核容灾 / 深度自愈 / Shoes & DDNS 友好版
 # 用法：
 #   bash ali-slim.sh        # 交互模式
 #   bash ali-slim.sh -y     # 全自动无人值守模式 (保留Swap + 双内核容灾 + 定时双清)
 # ===================================================
-SCRIPT_VERSION="v5.2 极限瘦身/双内核容灾/Shoes&DDNS友好版"
+SCRIPT_VERSION="v5.3 极限瘦身/双内核容灾/深度自愈版"
 
 # 全局颜色变量
 RED='\033[0;31m'
@@ -110,12 +110,12 @@ read_choice() {
 }
 
 # ===================================================
-# 0. 前置写入 APT/DPKG 防增肥规则 & 修复底层状态 (含 Perl/Debconf 自愈)
+# 0. 前置写入 APT/DPKG 防增肥规则 & 深度自愈 (Perl/Debconf/DictionariesCommon)
 # ===================================================
-echo -e "\n---> [0/10] 正在写入前置瘦身规则并检查包管理器与 Perl 核心状态..."
+echo -e "\n---> [0/10] 正在写入前置瘦身规则并检查包管理器与核心模块自愈..."
 mkdir -p /var/lib/apt/lists/partial /var/lib/apt/lists/auxfiles /etc/apt/apt.conf.d /etc/apt/preferences.d /etc/dpkg/dpkg.cfg.d
 
-# 移除旧版会立即删除 lists 的冲突规则；先清掉旧黑名单防升级期依赖报错，第 4 节瘦身后再写新黑名单
+# 移除旧版冲突规则；先清旧黑名单防升级期依赖报错，第 4 节瘦身后再写新黑名单
 rm -f /etc/apt/apt.conf.d/99-auto-clean-cache /etc/apt/preferences.d/99-block-ghosts
 
 # 先写入 APT 防增肥与压缩索引配置，确保后续 update 直接下载压缩索引且不拉取 Translation-en
@@ -145,15 +145,20 @@ path-include /usr/share/locale/zh*
 path-include /usr/share/locale/locale.alias
 EOF
 
-# 先清掉旧版遗留的未压缩 lists 和 *.bin，使接下来的 update 立刻生效 GzipIndexes + Languages=none
+# 清理旧版遗留的未压缩 lists 和 *.bin，使接下来的 update 立刻生效压缩索引
 rm -f /var/cache/apt/*.bin 2>/dev/null || true
 find /var/lib/apt/lists -maxdepth 1 -type f -delete 2>/dev/null || true
 
+if ! apt-get update -y >>"$LOG_FILE" 2>&1; then
+    echo -e "${YELLOW}[警告] apt-get update 出现异常，查看详情：cat ${LOG_FILE}${NC}"
+    HAS_WARNING=1
+fi
+
+# 自愈 1：Perl / Debconf 核心模块缺失恢复
 NEED_CORE_REINSTALL=0
 if [[ ! -f /usr/share/perl5/Debconf/Db.pm ]] || [[ ! -f /usr/share/perl5/DebianLinux.pm ]]; then
     NEED_CORE_REINSTALL=1
-    echo -e "${YELLOW}---> 检测到 Perl/Debconf 核心模块缺失，正在执行底层精准恢复...${NC}"
-    apt-get update -y >>"$LOG_FILE" 2>&1 || true
+    echo -e "${YELLOW}    -> 检测到 Perl/Debconf 核心模块缺失，正在执行底层精准恢复...${NC}"
 
     PERL_VER=$(dpkg-query -W -f='${Version}' perl-base 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+' || true)
     PERL_MOD_PKG=""
@@ -174,12 +179,23 @@ if [[ ! -f /usr/share/perl5/Debconf/Db.pm ]] || [[ ! -f /usr/share/perl5/DebianL
     )
 fi
 
-if ! apt-get update -y >>"$LOG_FILE" 2>&1; then
-    echo -e "${YELLOW}[警告] apt-get update 出现异常，查看详情：cat ${LOG_FILE}${NC}"
-    HAS_WARNING=1
+# 自愈 2：Debian::DictionariesCommon 缺失恢复 (疏通 ibritish/iamerican/ispell 卸载卡死 dpkg 的经典故障)
+if { [[ -f /usr/sbin/remove-default-ispell ]] || [[ -f /usr/sbin/update-default-ispell ]]; } \
+   && [[ ! -f /usr/share/perl5/Debian/DictionariesCommon.pm ]]; then
+    echo -e "${YELLOW}    -> 检测到 Debian::DictionariesCommon 缺失 (会卡死 dpkg 队列)，正在静默自愈...${NC}"
+    DICT_HEAL_DIR="$TEMP_DIR/dict-heal"
+    mkdir -p "$DICT_HEAL_DIR"
+    (
+        cd "$DICT_HEAL_DIR" || exit 1
+        apt-get download dictionaries-common >>"$LOG_FILE" 2>&1 || true
+        for deb in ./*.deb; do
+            [[ -f "$deb" ]] && dpkg-deb -x "$deb" /
+        done
+    )
 fi
 
-DEBIAN_FRONTEND=noninteractive dpkg --configure -a "${APT_OPTS[@]}" >>"$LOG_FILE" 2>&1 || true
+# 修复 dpkg 状态 (注意：dpkg 使用 --force-* 而非 apt 的 -o 参数)
+DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold >>"$LOG_FILE" 2>&1 || true
 DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y "${APT_OPTS[@]}" >>"$LOG_FILE" 2>&1 || true
 
 # ===================================================
@@ -266,7 +282,7 @@ fi
 # ===================================================
 echo -e "\n---> [3/10] 正在执行深度精准瘦身 (清理冗余包/云虚拟机无用微码，保护核心与双内核)..."
 
-PURGE_PATTERN='gcc-[0-9]+|g\+\+(-[0-9]+)?|cpp-[0-9]+|llvm(-[0-9]+)?.*|libllvm.*|clang(-[0-9]+)?.*|libclang.*|libicu-dev|libstdc\+\+.*-dev|libc6-dev|linux-libc-dev|dpkg-dev|make|build-essential|linux-headers-.*|git|git-man|xkb-data|snapd|python3-dev|python3-pip|python3-venv|manpages.*|.*-doc|dnsutils|bind9-dnsutils|bind9-host|bind9-libs|shared-mime-info|util-linux-locales|ncurses-term|man-db|groff-base|info|install-info|rsyslog|bash-completion|command-not-found|unattended-upgrades|apt-listchanges|reportbug|popularity-contest|dictionaries-common|wamerican|iso-codes|fonts-.*|firmware-iwlwifi|firmware-amd-graphics|firmware-nvidia.*|firmware-misc-nonfree|firmware-realtek|firmware-atheros'
+PURGE_PATTERN='gcc-[0-9]+|g\+\+(-[0-9]+)?|cpp-[0-9]+|llvm(-[0-9]+)?.*|libllvm.*|clang(-[0-9]+)?.*|libclang.*|libicu-dev|libstdc\+\+.*-dev|libc6-dev|linux-libc-dev|dpkg-dev|make|build-essential|linux-headers-.*|git|git-man|xkb-data|snapd|python3-dev|python3-pip|python3-venv|manpages.*|.*-doc|dnsutils|bind9-dnsutils|bind9-host|bind9-libs|shared-mime-info|util-linux-locales|ncurses-term|man-db|groff-base|info|install-info|rsyslog|bash-completion|command-not-found|unattended-upgrades|apt-listchanges|reportbug|popularity-contest|dictionaries-common|wamerican|iamerican|ibritish|ienglish-common|ispell|emacsen-common|iso-codes|fonts-.*|firmware-iwlwifi|firmware-amd-graphics|firmware-nvidia.*|firmware-misc-nonfree|firmware-realtek|firmware-atheros'
 
 # 确认运行在云虚拟机 (KVM/Xen/VMware等) 时，追加清理虚拟机里毫无用处的物理 CPU 微码 (立省 22MB+ 并缩小 initrd)
 if [[ "$IS_VM" -eq 1 ]]; then
@@ -420,7 +436,7 @@ case "$REPLY_CHOICE" in
 0 6,18 * * * root /usr/local/bin/system-reaper.sh >/dev/null 2>&1
 EOF
         chmod 644 /etc/cron.d/system-reaper
-        systemctl reload cron >>"$LOG_FILE" 2>&1 || systemctl restart cron >>"$LOG_FILE" 2>&1 || true
+        systemctl restart cron >>"$LOG_FILE" 2>&1 || systemctl restart crond >>"$LOG_FILE" 2>&1 || true
         ;;
     2)
         echo -e "${GREEN}-> 已设置：每天 03:00 后台执行安全清理。${NC}"
@@ -428,12 +444,12 @@ EOF
 0 3 * * * root /usr/local/bin/system-reaper.sh >/dev/null 2>&1
 EOF
         chmod 644 /etc/cron.d/system-reaper
-        systemctl reload cron >>"$LOG_FILE" 2>&1 || systemctl restart cron >>"$LOG_FILE" 2>&1 || true
+        systemctl restart cron >>"$LOG_FILE" 2>&1 || systemctl restart crond >>"$LOG_FILE" 2>&1 || true
         ;;
     3)
         echo -e "${RED}-> 已移除：所有的自动清理任务已被取消。${NC}"
         rm -f /etc/cron.d/system-reaper
-        systemctl reload cron >>"$LOG_FILE" 2>&1 || systemctl restart cron >>"$LOG_FILE" 2>&1 || true
+        systemctl restart cron >>"$LOG_FILE" 2>&1 || systemctl restart crond >>"$LOG_FILE" 2>&1 || true
         ;;
     *)
         echo -e "${WHITE}-> 跳过更改，保持当前定时任务状态。${NC}"

@@ -2,12 +2,12 @@
 
 # ===================================================
 # 极速瘦身与系统优化脚本 (ali-slim.sh)
-# 版本：v5.0 极限转发 / 双内核容灾 / Shoes & DDNS 友好版
+# 版本：v5.1 极限瘦身 / 双内核容灾 / Shoes & DDNS 友好版
 # 用法：
 #   bash ali-slim.sh        # 交互模式
 #   bash ali-slim.sh -y     # 全自动无人值守模式 (保留Swap + 双内核容灾 + 定时双清)
 # ===================================================
-SCRIPT_VERSION="v5.0 极限转发/双内核容灾/Shoes&DDNS友好版"
+SCRIPT_VERSION="v5.1 极限瘦身/双内核容灾/Shoes&DDNS友好版"
 
 # 全局颜色变量
 RED='\033[0;31m'
@@ -35,7 +35,7 @@ for arg in "$@"; do
 done
 
 # ===================================================
-# 前置环境校验、并发锁与日志初始化
+# 前置环境校验、虚拟化识别、并发锁与日志初始化
 # ===================================================
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
     echo -e "${RED}[错误] 请使用 root 权限运行本脚本！${NC}"
@@ -47,12 +47,19 @@ if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg >/dev/null 2>&1; th
     exit 1
 fi
 
-# 检测是否运行在容器环境 (LXC / OpenVZ / Docker)
+# 识别运行环境：容器 (LXC/OpenVZ/Docker) vs 虚拟机 (KVM/Xen/VMware等) vs 物理机
 IS_CONTAINER=0
-if command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt -c >/dev/null 2>&1; then
-    IS_CONTAINER=1
-elif [[ -f /.dockerenv ]] || grep -qaE 'container=(lxc|docker|podman)' /proc/1/environ 2>/dev/null; then
-    IS_CONTAINER=1
+IS_VM=0
+if command -v systemd-detect-virt >/dev/null 2>&1; then
+    systemd-detect-virt -c >/dev/null 2>&1 && IS_CONTAINER=1
+    systemd-detect-virt -v >/dev/null 2>&1 && IS_VM=1
+else
+    if [[ -f /.dockerenv ]] || grep -qaE 'container=(lxc|docker|podman)' /proc/1/environ 2>/dev/null; then
+        IS_CONTAINER=1
+    elif grep -qiE 'kvm|qemu|vmware|xen|hyper-v|virtualbox|alibaba|amazon|google' \
+        /sys/class/dmi/id/product_name /sys/class/dmi/id/sys_vendor 2>/dev/null; then
+        IS_VM=1
+    fi
 fi
 
 # 单实例文件锁，防止与后台定时清理任务并发冲突
@@ -72,7 +79,6 @@ APT_OPTS=(-o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confo
 cleanup_on_exit() {
     rm -rf "$TEMP_DIR" 2>/dev/null || true
     rm -f "$LOCK_FILE" 2>/dev/null || true
-    # 无警告时清理临时运行日志，保持磁盘干净；有警告则保留供排查
     if [[ "$HAS_WARNING" -eq 0 ]]; then
         rm -f "$LOG_FILE" 2>/dev/null || true
     fi
@@ -104,12 +110,54 @@ read_choice() {
 }
 
 # ===================================================
-# 0. 修复底层状态与 apt 结构性报错 (含 Perl/Debconf 损坏自动自愈)
+# 0. 前置写入 APT/DPKG 防增肥规则 & 修复底层状态 (含 Perl/Debconf 自愈)
 # ===================================================
-echo -e "\n---> [0/10] 正在检查并修复包管理器与 Perl 核心状态..."
-mkdir -p /var/lib/apt/lists/partial /var/lib/apt/lists/auxfiles
-# 临时移除旧版会立即清空 lists 的 Hook，避免本次流程中索引丢失
+echo -e "\n---> [0/10] 正在写入前置瘦身规则并检查包管理器与 Perl 核心状态..."
+mkdir -p /var/lib/apt/lists/partial /var/lib/apt/lists/auxfiles /etc/apt/apt.conf.d /etc/apt/preferences.d /etc/dpkg/dpkg.cfg.d
+
+# 移除旧版会立即删除 lists 的冲突规则
 rm -f /etc/apt/apt.conf.d/99-auto-clean-cache
+
+# 先写入 APT 防增肥与压缩索引配置，确保后续 update 直接下载压缩索引且不拉取 Translation-en
+cat > /etc/apt/apt.conf.d/99-slim-apt << 'EOF'
+APT::Install-Recommends "false";
+APT::Install-Suggests "false";
+Acquire::Languages "none";
+Acquire::GzipIndexes "true";
+Acquire::CompressionTypes::Order:: "gz";
+APT::Keep-Downloaded-Packages "false";
+Dpkg::Post-Invoke {
+    "rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin || true";
+};
+EOF
+
+# 从 dpkg 底层永久禁止解压文档、手册及非中英语言包 (保留 copyright，不破坏包结构)
+cat > /etc/dpkg/dpkg.cfg.d/01_nodoc << 'EOF'
+path-exclude /usr/share/doc/*
+path-include /usr/share/doc/*/copyright
+path-exclude /usr/share/man/*
+path-exclude /usr/share/groff/*
+path-exclude /usr/share/info/*
+path-exclude /usr/share/lintian/*
+path-exclude /usr/share/linda/*
+path-exclude /usr/share/locale/*
+path-include /usr/share/locale/en*
+path-include /usr/share/locale/zh*
+path-include /usr/share/locale/locale.alias
+EOF
+
+# 精准屏蔽重型编译链与流氓组件 (显式列举版本号，严防误伤 gcc-*-base 运行时基础库)
+VM_BLOCK_PKGS=""
+[[ "$IS_VM" -eq 1 ]] && VM_BLOCK_PKGS="intel-microcode amd64-microcode iucode-tool"
+cat > /etc/apt/preferences.d/99-block-ghosts << EOF
+Package: gcc gcc-9 gcc-10 gcc-11 gcc-12 gcc-13 gcc-14 gcc-15 g++ g++-9 g++-10 g++-11 g++-12 g++-13 g++-14 g++-15 cpp-9 cpp-10 cpp-11 cpp-12 cpp-13 cpp-14 cpp-15 llvm* libllvm* clang* libclang* mimic* mycroft* util-linux-locales ${VM_BLOCK_PKGS}
+Pin: release *
+Pin-Priority: -1
+EOF
+
+# 先清掉旧版遗留的未压缩 lists 和 *.bin，使接下来的 update 立刻生效 GzipIndexes + Languages=none
+rm -f /var/cache/apt/*.bin 2>/dev/null || true
+find /var/lib/apt/lists -maxdepth 1 -type f -delete 2>/dev/null || true
 
 NEED_CORE_REINSTALL=0
 if [[ ! -f /usr/share/perl5/Debconf/Db.pm ]] || [[ ! -f /usr/share/perl5/DebianLinux.pm ]]; then
@@ -117,7 +165,6 @@ if [[ ! -f /usr/share/perl5/Debconf/Db.pm ]] || [[ ! -f /usr/share/perl5/DebianL
     echo -e "${YELLOW}---> 检测到 Perl/Debconf 核心模块缺失，正在执行底层精准恢复...${NC}"
     apt-get update -y >>"$LOG_FILE" 2>&1 || true
 
-    # 精准匹配当前系统 perl-base 主次版本号，避免跨版本错配
     PERL_VER=$(dpkg-query -W -f='${Version}' perl-base 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+' || true)
     PERL_MOD_PKG=""
     if [[ -n "$PERL_VER" ]] && apt-cache show "perl-modules-${PERL_VER}" >/dev/null 2>&1; then
@@ -137,7 +184,6 @@ if [[ ! -f /usr/share/perl5/Debconf/Db.pm ]] || [[ ! -f /usr/share/perl5/DebianL
     )
 fi
 
-# 先同步软件源，确保后续 --fix-broken 拥有完整索引
 if ! apt-get update -y >>"$LOG_FILE" 2>&1; then
     echo -e "${YELLOW}[警告] apt-get update 出现异常，请检查网络或软件源 (详情见 ${LOG_FILE})${NC}"
     HAS_WARNING=1
@@ -147,52 +193,9 @@ DEBIAN_FRONTEND=noninteractive dpkg --configure -a "${APT_OPTS[@]}" >>"$LOG_FILE
 DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y "${APT_OPTS[@]}" >>"$LOG_FILE" 2>&1 || true
 
 # ===================================================
-# 1. 部署系统级 APT 防增肥策略、黑名单与 DPKG 文档拦截
+# 1. 更新系统与核心依赖 (Shoes / DDNS 友好精简依赖)
 # ===================================================
-echo -e "\n---> [1/10] 正在写入 APT 防增肥规则、精准黑名单与 DPKG 文档拦截..."
-
-# 精准屏蔽重型编译链与流氓组件 (显式列举版本号，严防误伤 gcc-*-base 运行时基础库)
-mkdir -p /etc/apt/preferences.d/
-cat > /etc/apt/preferences.d/99-block-ghosts << 'EOF'
-Package: gcc gcc-9 gcc-10 gcc-11 gcc-12 gcc-13 gcc-14 gcc-15 g++ g++-9 g++-10 g++-11 g++-12 g++-13 g++-14 g++-15 cpp-9 cpp-10 cpp-11 cpp-12 cpp-13 cpp-14 cpp-15 llvm* libllvm* clang* libclang* mimic* mycroft*
-Pin: release *
-Pin-Priority: -1
-EOF
-
-# 从源头禁止安装推荐/建议依赖、禁下载翻译索引、开启索引 Gzip 压缩、安装后仅清 .deb 缓存 (不删 lists，不破坏连续 apt install)
-mkdir -p /etc/apt/apt.conf.d/
-cat > /etc/apt/apt.conf.d/99-slim-apt << 'EOF'
-APT::Install-Recommends "false";
-APT::Install-Suggests "false";
-Acquire::Languages "none";
-Acquire::GzipIndexes "true";
-Acquire::CompressionTypes::Order:: "gz";
-APT::Keep-Downloaded-Packages "false";
-Dpkg::Post-Invoke {
-    "rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb || true";
-};
-EOF
-
-# 从 dpkg 底层永久禁止解压文档、手册及非中英语言包 (保留 copyright，不破坏包结构)
-mkdir -p /etc/dpkg/dpkg.cfg.d/
-cat > /etc/dpkg/dpkg.cfg.d/01_nodoc << 'EOF'
-path-exclude /usr/share/doc/*
-path-include /usr/share/doc/*/copyright
-path-exclude /usr/share/man/*
-path-exclude /usr/share/groff/*
-path-exclude /usr/share/info/*
-path-exclude /usr/share/lintian/*
-path-exclude /usr/share/linda/*
-path-exclude /usr/share/locale/*
-path-include /usr/share/locale/en*
-path-include /usr/share/locale/zh*
-path-include /usr/share/locale/locale.alias
-EOF
-
-# ===================================================
-# 2. 更新系统与核心依赖 (Shoes / DDNS 友好精简依赖)
-# ===================================================
-echo -e "\n---> [2/10] 正在更新系统并确保核心依赖 (curl/ca-certificates/iproute2/cron)..."
+echo -e "\n---> [1/10] 正在更新系统并确保核心依赖 (curl/ca-certificates/iproute2/cron)..."
 if [[ "$NEED_CORE_REINSTALL" -eq 1 ]]; then
     DEBIAN_FRONTEND=noninteractive apt-get install --reinstall -y "${APT_OPTS[@]}" debconf perl-base linux-base >>"$LOG_FILE" 2>&1 || true
 fi
@@ -202,18 +205,14 @@ DEBIAN_FRONTEND=noninteractive apt-get upgrade -y "${APT_OPTS[@]}" >>"$LOG_FILE"
     HAS_WARNING=1
 }
 
-# 移除了较重的 dnsutils，确保安装 HTTPS/DDNS/Shoes 刚需的 ca-certificates、curl、iproute2、cron
 DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_OPTS[@]}" curl ca-certificates iproute2 cron >>"$LOG_FILE" 2>&1 || true
-
-# 确保 cron 正常启用，保障 DDNS 等定时任务持续工作
 systemctl enable --now cron >>"$LOG_FILE" 2>&1 || systemctl enable --now crond >>"$LOG_FILE" 2>&1 || true
 
 # ===================================================
-# 3. 专项拦截与剿灭：面板流氓组件 (Mimic) 清理
+# 2. 专项拦截与剿灭：面板流氓组件 (Mimic) 清理
 # ===================================================
-echo -e "\n---> [3/10] 正在查杀自动拉取的 Mimic 组件及其残留服务/账户..."
+echo -e "\n---> [2/10] 正在查杀自动拉取的 Mimic 组件及其残留服务/账户..."
 
-# 先停用并移除可能存在的 systemd 服务，防止进程占用导致 userdel 失败
 for svc in mimic mimic3; do
     if systemctl list-unit-files "${svc}.service" >/dev/null 2>&1; then
         systemctl disable --now "${svc}.service" >>"$LOG_FILE" 2>&1 || true
@@ -225,7 +224,6 @@ if command -v docker >/dev/null 2>&1; then
     docker rmi mycroftai/mimic3 mycroftai/mimic >>"$LOG_FILE" 2>&1 || true
 fi
 
-# 同时检查 pip 与 pip3，兼容 Debian 12+/Ubuntu 24.04 的 PEP 668 限制
 for pip_cmd in pip pip3; do
     if command -v "$pip_cmd" >/dev/null 2>&1; then
         "$pip_cmd" uninstall -y --break-system-packages mimic mycroft-mimic3-tts >>"$LOG_FILE" 2>&1 \
@@ -252,7 +250,7 @@ mimic_bin=$(command -v mimic 2>/dev/null || true)
 rm -rf /usr/local/bin/mimic /usr/bin/mimic /usr/local/include/mimic /usr/local/lib/libmimic* 2>/dev/null || true
 
 # ===================================================
-# 4. 交换空间 (Swap) 处理策略 (默认保留现有配置)
+# 3. 交换空间 (Swap) 处理策略 (默认保留现有配置)
 # ===================================================
 if [[ "$IS_CONTAINER" -eq 0 ]]; then
     echo -e "\n$SEP"
@@ -268,7 +266,6 @@ if [[ "$IS_CONTAINER" -eq 0 ]]; then
             mapfile -t active_swap_files < <(swapon --show=NAME --noheadings 2>/dev/null || true)
             swapoff -a >>"$LOG_FILE" 2>&1 || true
 
-            # 精准过滤 /etc/fstab 中第 3 列为 swap 的条目，避免误删其他配置
             if [[ -f /etc/fstab ]]; then
                 awk '($1 ~ /^[[:space:]]*#/ || NF < 3 || $3 != "swap")' /etc/fstab > "$TEMP_DIR/fstab.new"
                 if [[ -s "$TEMP_DIR/fstab.new" ]]; then
@@ -287,28 +284,41 @@ if [[ "$IS_CONTAINER" -eq 0 ]]; then
             ;;
     esac
 else
-    echo -e "\n---> [4/10] 检测到容器环境，自动跳过 Swap 配置操作。"
+    echo -e "\n---> [3/10] 检测到容器环境，自动跳过 Swap 配置操作。"
 fi
 
 # ===================================================
-# 5. 跨版本精准瘦身 & 双内核容灾清理
+# 4. 跨版本极致精准瘦身 & 双内核容灾清理
 # ===================================================
-echo -e "\n---> [5/10] 正在执行精准安全瘦身 (仅卸载已存在的冗余包，保护核心与双内核)..."
+echo -e "\n---> [4/10] 正在执行深度精准瘦身 (清理冗余包/云虚拟机无用微码，保护核心与双内核)..."
 
-# 基于 dpkg-query 精准筛选已安装的冗余包 (解决原版通配符缺包导致整条 purge 静默失效的 Bug)
+# 基于 dpkg-query 精准筛选已安装的冗余包
+# 新增安全瘦身目标：dnsutils/bind9残留、shared-mime-info、util-linux-locales、ncurses-term、man-db/groff-base/info、rsyslog、bash-completion、unattended-upgrades、fonts-* 等
+PURGE_REGEX='^(gcc-[0-9]+|g\+\+(-[0-9]+)?|cpp-[0-9]+|llvm(-[0-9]+)?.*|libllvm.*|clang(-[0-9]+)?.*|libclang.*|libicu-dev|libstdc\+\+.*-dev|libc6-dev|linux-libc-dev|dpkg-dev|make|build-essential|linux-headers-.*|git|git-man|xkb-data|snapd|python3-dev|python3-pip|python3-venv|manpages.*|.*-doc|dnsutils|bind9-dnsutils|bind9-host|bind9-libs|shared-mime-info|util-linux-locales|ncurses-term|man-db|groff-base|info|install-info|rsyslog|bash-completion|command-not-found|unattended-upgrades|apt-listchanges|reportbug|popularity-contest|dictionaries-common|wamerican|iso-codes|fonts-.*|firmware-iwlwifi|firmware-amd-graphics|firmware-nvidia.*|firmware-misc-nonfree|firmware-realtek|firmware-atheros)$'
+
+# 若确认运行在云虚拟机 (KVM/Xen/VMware等)，追加清理虚拟机里毫无用处的物理 CPU 微码 (立省 22MB+ 并缩小 initrd)
+if [[ "$IS_VM" -eq 1 ]]; then
+    PURGE_REGEX="${PURGE_REGEX%$}|intel-microcode|amd64-microcode|iucode-tool)$"
+fi
+
 mapfile -t pkgs_to_purge < <(
     dpkg-query -W -f='${Status}\t${Package}\n' 2>/dev/null \
     | awk '$1=="install" && $2=="ok" && $3=="installed" {print $4}' \
-    | grep -E '^(gcc-[0-9]+|g\+\+(-[0-9]+)?|cpp-[0-9]+|llvm(-[0-9]+)?.*|libllvm.*|clang(-[0-9]+)?.*|libclang.*|libicu-dev|libstdc\+\+.*-dev|libc6-dev|linux-libc-dev|dpkg-dev|make|build-essential|linux-headers-.*|git|git-man|xkb-data|snapd|python3-dev|python3-pip|python3-venv|manpages.*|.*-doc)$' \
-    | grep -Ev '^(gcc-[0-9]+-base|openssh|ssh|systemd|udev|dbus|ca-certificates|curl|cron|iproute2|netplan|ifupdown|network|cloud-init|grub|initramfs|linux-image|linux-modules|linux-base|perl|debconf|libc6$|libstdc\+\+6|libgcc|shoes)' \
+    | grep -E "$PURGE_REGEX" \
+    | grep -Ev '^(gcc-[0-9]+-base|openssh|ssh|systemd|udev|dbus|ca-certificates|curl|wget|sudo|cron|iproute2|netplan|ifupdown|network|cloud-init|qemu-guest-agent|grub|initramfs|linux-image|linux-modules|linux-base|perl|debconf|libc6$|libstdc\+\+6|libgcc|ncurses-base|locales$|shoes)' \
     || true
 )
 
 if [[ "${#pkgs_to_purge[@]}" -gt 0 ]]; then
-    echo -e "    -> 命中 ${#pkgs_to_purge[@]} 个冗余软件包，正在清理..."
+    echo -e "    -> 命中 ${#pkgs_to_purge[@]} 个冗余软件包 (${pkgs_to_purge[*]})，正在清理..."
     DEBIAN_FRONTEND=noninteractive apt-get purge -y "${APT_OPTS[@]}" "${pkgs_to_purge[@]}" >>"$LOG_FILE" 2>&1 || true
 else
-    echo -e "    -> 系统已非常精简，无需卸载额外冗余软件包。"
+    echo -e "    -> 系统已极度精简，无需卸载额外冗余软件包。"
+fi
+
+# 若卸载了 rsyslog，顺手清理它留下的双份冗余日志文件
+if ! dpkg-query -W -f='${Status}' rsyslog 2>/dev/null | grep -q "install ok installed"; then
+    rm -f /var/log/syslog* /var/log/messages* /var/log/kern.log* /var/log/daemon.log* /var/log/user.log* /var/log/debug* 2>/dev/null || true
 fi
 
 # 双内核容灾清理：始终保留 [当前运行内核 + 最新 2 个已安装内核]，保障 VNC 随时可切旧内核救砖
@@ -363,11 +373,11 @@ if [[ "$IS_CONTAINER" -eq 0 ]] && [[ -d "/lib/modules/$(uname -r)/kernel/drivers
 fi
 
 # ===================================================
-# 6. 部署自动化防御系统 (安全定时清理任务管理)
+# 5. 部署自动化防御系统 (安全定时清理任务管理)
 # ===================================================
-echo -e "\n---> [6/10] 正在生成安全后台清理脚本 (/usr/local/bin/system-reaper.sh)..."
+echo -e "\n---> [5/10] 正在生成安全后台清理脚本 (/usr/local/bin/system-reaper.sh)..."
 
-# 安全原则：仅清理缓存、膨胀日志与过期临时文件，不做无人值守 autoremove 防误删，带并发锁
+# 定时清理：自动清 APT 缓存、*.bin、过期 lists、journald 日志、爆破日志与过期临时文件 (不做无人值守 autoremove)
 cat > /usr/local/bin/system-reaper.sh << 'EOF'
 #!/bin/bash
 LOCK="/run/system-reaper.lock"
@@ -376,7 +386,8 @@ exec 201>"$LOCK"
 flock -n 201 2>/dev/null || exit 0
 
 apt-get clean >/dev/null 2>&1
-rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb >/dev/null 2>&1
+rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin >/dev/null 2>&1
+find /var/lib/apt/lists -maxdepth 1 -type f -delete >/dev/null 2>&1
 
 # 压制系统日志体积
 journalctl --vacuum-size=5M >/dev/null 2>&1
@@ -402,7 +413,6 @@ echo -e "3) 关闭并移除自动清理任务"
 echo -e "4) 保持现状 (跳过设置)"
 echo -e "$SEP"
 
-# 交互模式默认保持现状(4)，-y 无人值守模式默认开启双清(1)
 default_cron="4"
 [[ "$AUTO_YES" -eq 1 ]] && default_cron="1"
 read_choice "请输入选项 [1-4] (15秒无输入默认跳过): " "$default_cron" 15
@@ -437,9 +447,9 @@ EOF
 esac
 
 # ===================================================
-# 7. 深层垃圾清理、日志压制与多内核引导安全自检
+# 6. 深层垃圾清理、日志压制与多内核引导安全自检
 # ===================================================
-echo -e "\n---> [7/10] 正在执行垃圾清理、日志限额与多内核引导安全校验..."
+echo -e "\n---> [6/10] 正在执行深度垃圾清理、日志限额与多内核引导安全校验..."
 
 # 禁用后台自动升级定时器 (防止无人值守偷偷升级新内核卡机或抢占 apt 锁)
 systemctl disable --now apt-daily.timer apt-daily-upgrade.timer >>"$LOG_FILE" 2>&1 || true
@@ -467,10 +477,11 @@ if [[ "$IS_CONTAINER" -eq 0 ]]; then
     fi
 fi
 
-# 清理文档与多余语言包，保留 copyright 与中英文 locale
+# 清理文档、手册与多余语言包，保留 copyright 与中英文 locale
 find /usr/share/doc -depth -type f ! -name copyright -delete 2>/dev/null || true
 find /usr/share/doc -empty -delete 2>/dev/null || true
-rm -rf /usr/share/man/* /usr/share/info/* /usr/share/groff/* /usr/share/lintian/* 2>/dev/null || true
+rm -rf /usr/share/man/* /usr/share/info/* /usr/share/groff/* /usr/share/lintian/* \
+       /var/cache/man/* /var/cache/debconf/*-old 2>/dev/null || true
 find /usr/share/locale -mindepth 1 -maxdepth 1 -type d ! -name 'en*' ! -name 'zh*' -exec rm -rf {} + 2>/dev/null || true
 
 # 清理轮转日志并截断大体积 SSH 爆破日志 (/var/log/btmp)
@@ -501,15 +512,17 @@ journalctl --rotate >>"$LOG_FILE" 2>&1 || true
 journalctl --vacuum-time=1s >>"$LOG_FILE" 2>&1 || true
 journalctl --vacuum-size=2M >>"$LOG_FILE" 2>&1 || true
 
-# 清理 .deb 缓存 (保留压缩后的 apt/lists，便于后续立即安装软件)
+# 彻底清空本次运行产生的 APT 缓存、*.bin (89MB) 与 lists (97MB)
+# 注：Dpkg::Post-Invoke 中未删 lists，以后手动 apt update 后可连续多次 apt install 不受影响
 apt-get clean >>"$LOG_FILE" 2>&1 || true
 apt-get autoclean >>"$LOG_FILE" 2>&1 || true
-rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb 2>/dev/null || true
+rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin 2>/dev/null || true
+find /var/lib/apt/lists -maxdepth 1 -type f -delete 2>/dev/null || true
 
 # ===================================================
-# 8. 网络状态嗅探 (纯净只读，适配国内外多节点及禁 ICMP 机房)
+# 7. 网络状态嗅探 (纯净只读，适配国内外多节点及禁 ICMP 机房)
 # ===================================================
-echo -e "\n---> [8/10] 正在纯净嗅探 IPv6 当前环境连通性..."
+echo -e "\n---> [7/10] 正在纯净嗅探 IPv6 当前环境连通性..."
 IPV6_OK=0
 if ip -6 addr show scope global 2>/dev/null | grep -q 'inet6'; then
     for target in 2400:3200::1 2606:4700:4700::1111 2001:4860:4860::8888; do
@@ -518,7 +531,6 @@ if ip -6 addr show scope global 2>/dev/null | grep -q 'inet6'; then
             break
         fi
     done
-    # 兼容禁 ICMP 的机房：降级使用 HTTPS 探测
     if [[ "$IPV6_OK" -eq 0 ]] && curl -6 -fsS --connect-timeout 2 --max-time 3 https://api6.ipify.org >/dev/null 2>&1; then
         IPV6_OK=1
     fi
@@ -531,11 +543,10 @@ else
 fi
 
 # ===================================================
-# 9. Shoes 转发友好型 BBR、内存自适应 Sysctl 与文件句柄调优
+# 8. Shoes 转发友好型 BBR、内存自适应 Sysctl 与文件句柄调优
 # ===================================================
-echo -e "\n---> [9/10] 正在配置高并发文件句柄与自适应 TCP/UDP 转发参数..."
+echo -e "\n---> [8/10] 正在配置高并发文件句柄与自适应 TCP/UDP 转发参数..."
 
-# 提升系统与 systemd 默认文件描述符上限 (Shoes 高并发转发必备)
 mkdir -p /etc/security/limits.d/ /etc/systemd/system.conf.d/
 cat > /etc/security/limits.d/99-vps-nofile.conf << 'EOF'
 * soft nofile 65535
@@ -550,7 +561,6 @@ DefaultLimitNOFILE=65535
 EOF
 systemctl daemon-reload >>"$LOG_FILE" 2>&1 || true
 
-# 根据总内存分档设置 TCP/UDP 缓冲与队列大小，兼顾小内存防 OOM 与大带宽高吞吐
 MEM_TOTAL_MB=$(free -m | awk '/Mem:/ {print $2}')
 if [[ "${MEM_TOTAL_MB:-512}" -le 600 ]]; then
     BUF_MAX=8388608     # 8 MB
@@ -570,10 +580,8 @@ else
 fi
 
 if [[ "$IS_CONTAINER" -eq 0 ]]; then
-    # 尝试加载 BBR 内核模块
     modprobe tcp_bbr >>"$LOG_FILE" 2>&1 || true
 
-    # 注释掉 /etc/sysctl.conf 中可能覆盖 99-vps-network.conf 的冲突项
     if [[ -f /etc/sysctl.conf ]]; then
         sed -i -E 's/^([[:space:]]*)(net\.core\.default_qdisc|net\.ipv4\.tcp_congestion_control)/#\1\2/' /etc/sysctl.conf 2>/dev/null || true
     fi
@@ -628,9 +636,10 @@ else
 fi
 
 # ===================================================
-# 10. 生成系统与网络信息面板
+# 9. 生成系统与网络信息面板
 # ===================================================
-echo -e "\n---> [10/10] 节点初始化与瘦身优化全部完成！正在生成面板...\n"
+echo -e "\n---> [9/10] 正在收集系统与网络状态..."
+echo -e "---> [10/10] 节点初始化与极致瘦身闭环完成！\n"
 
 os_name=$(awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || echo "Unknown")
 kernel_version=$(uname -r)
@@ -644,7 +653,6 @@ else
     kernel_info="${kernel_version}"
 fi
 
-# 兼容 x86 与 ARM 架构 CPU 型号获取
 cpu_cores=$(nproc 2>/dev/null || echo "?")
 cpu_model=$(lscpu 2>/dev/null | awk -F: '/Model name/ {gsub(/^[ \t]+/, "", $2); print $2; exit}' || true)
 if [[ -z "$cpu_model" ]]; then
@@ -658,7 +666,6 @@ mem_info="${mem_used} GB / ${mem_total} GB (Swap: ${swap_total} GB)"
 
 disk_info=$(df -h / | awk 'NR==2 {print $3 " / " $2 " (" $5 ")"}')
 
-# 计算本次瘦身释放的空间
 DISK_AFTER_KB=$(df -k / | awk 'NR==2 {print $3}')
 FREED_KB=$((DISK_BEFORE_KB - DISK_AFTER_KB))
 if [[ "$FREED_KB" -ge 1048576 ]]; then
@@ -668,14 +675,12 @@ elif [[ "$FREED_KB" -ge 1024 ]]; then
 elif [[ "$FREED_KB" -gt 0 ]]; then
     freed_info="${FREED_KB} KB"
 else
-    freed_info="0 MB (系统已精简或含升级增量)"
+    freed_info="0 MB (系统已极简)"
 fi
 
-# 精准提取内网 IPv4 (兼容直连与多跳路由)
 private_ipv4=$(ip -4 route get 8.8.8.8 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || true)
 [[ -z "$private_ipv4" ]] && private_ipv4=$(hostname -I 2>/dev/null | awk '{print $1}')
 
-# 多源容错获取公网 IP (限制总超时防止卡死)
 fetch_pub_ip() {
     local family="$1"
     local urls=()
@@ -698,7 +703,6 @@ fetch_pub_ip() {
 public_ipv4=$(fetch_pub_ip 4 || echo "无公网 IPv4")
 public_ipv6=$(fetch_pub_ip 6 || echo "无 IPv6")
 
-# 单次 JSON 请求获取 ASN 与地理位置 (免 jq 依赖，提速 3 倍)
 json_field() {
     printf '%s' "$1" | grep -oE "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -n1 | sed -E "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"([^\"]*)\"/\1/"
 }
@@ -713,7 +717,6 @@ else
     location="未知"
 fi
 
-# 汇总保留的引导内核列表
 if [[ "${#RETAINED_KERNELS[@]}" -gt 0 ]]; then
     retained_k_str="${#RETAINED_KERNELS[@]} 个 ($(IFS=', '; echo "${RETAINED_KERNELS[*]}"))"
 elif [[ "$IS_CONTAINER" -eq 1 ]]; then
